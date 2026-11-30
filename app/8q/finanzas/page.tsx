@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { PilarFinanceUnavailable, PilarFinanceView, AccesoFinanzas } from "@/components/8q/pilar-finance-view";
 import { accesoValido, secretoConfigurado } from "@/lib/8q/acceso";
 import { loadPilarFinance } from "@/lib/8q/pilar-finance-read";
+import { loadRegistroFinanciero } from "@/lib/8q/registro-financiero-read";
 
 export const dynamic = "force-dynamic";
 
@@ -49,5 +50,6 @@ export default async function FinanzasPage({
     );
   }
 
-  return <PilarFinanceView data={loaded.data} />;
+  const registro = await loadRegistroFinanciero({ acceso: true });
+  return <PilarFinanceView data={loaded.data} registro={registro} />;
 }

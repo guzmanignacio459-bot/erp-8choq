@@ -1,4 +1,5 @@
 import type { PilarSnapshot } from "@/lib/8q/pilar-finance-read";
+import type { RegistroFinancieroVista } from "@/lib/8q/registro-financiero-read";
 import { metaAtrasada } from "@/lib/8q/meta-8q-cron";
 
 const money = new Intl.NumberFormat("es-AR", {
@@ -114,7 +115,7 @@ function Metric({ label, value, note, source }: { label: string; value: string; 
   );
 }
 
-export function PilarFinanceView({ data }: { data: PilarSnapshot }) {
+export function PilarFinanceView({ data, registro }: { data: PilarSnapshot; registro: RegistroFinancieroVista }) {
   const panel = data.panel;
   return (
     <div className="space-y-5 text-white">
@@ -125,7 +126,8 @@ export function PilarFinanceView({ data }: { data: PilarSnapshot }) {
 
       <PilarFilters from={data.from} to={data.to} medio={data.medio} dueno={data.dueno} methods={data.methods} owners={data.owners} />
 
-      <EstadoFuentes data={data} />
+      <EstadoFuentes data={data} registro={registro} />
+      <RegistroSeparado registro={registro} />
 
       <section className="rounded-3xl border border-orange-400/30 bg-gradient-to-b from-orange-500/15 to-transparent p-5">
         <p className="text-xs uppercase tracking-[0.16em] text-orange-200/80">{panel.netoFinal == null ? "Neto antes de Meta" : "Neto después de cobros, logística y Meta"}</p>
@@ -380,7 +382,22 @@ export function PilarFinanceView({ data }: { data: PilarSnapshot }) {
   );
 }
 
-function EstadoFuentes({ data }: { data: PilarSnapshot }) {
+function RegistroSeparado({ registro }: { registro: RegistroFinancieroVista }) {
+  return (
+    <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+      <h3 className="text-xs uppercase tracking-[0.14em] text-white/45">Registro financiero aparte</h3>
+      <p className="mt-2 text-sm leading-6 text-white/70">Estas ventas no entran en el neto de arriba. El pendiente queda afuera hasta que la comisión esté leída. Cuando PILAR cree el remito de la misma orden, la venta sale de este bloque y queda solo en PILAR.</p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <Metric label="Ventas conciliadas" value={registro.disponible ? formatMoney(registro.netoRealConciliado) : "Sin tabla"} note={`${integer.format(registro.conciliadas)} órdenes con comisión cerrada.`} source="registro financiero de 8q" />
+        <Metric label="Pendientes de conciliación" value={registro.disponible ? formatMoney(registro.cobradoPendiente) : "Sin tabla"} note={`${integer.format(registro.pendientes)} órdenes. Este cobrado no se suma al neto conciliado.`} source="registro financiero de 8q" />
+        <Metric label="Inventario pendiente" value={registro.disponible ? integer.format(registro.unidadesInventarioPendiente) : "Sin tabla"} note={`${integer.format(registro.skuAusentes)} líneas con SKU ausente en STOCK MAESTRO. PILAR todavía no descuenta.`} source="prendas del registro" />
+        <Metric label="Última alta del registro" value={registro.actualizadoEn ? horaArgentina(registro.actualizadoEn) : "Sin altas confirmadas"} note="La prueba reversible no deja filas. Meta y PILAR mantienen su propia hora." source="creado_en" />
+      </div>
+    </section>
+  );
+}
+
+function EstadoFuentes({ data, registro }: { data: PilarSnapshot; registro: RegistroFinancieroVista }) {
   const atrasada = metaAtrasada(data.metaLeidoEl, Date.now());
   const cobertura = (desde: string | null, hasta: string | null) =>
     desde && hasta ? `${desde} a ${hasta}` : "sin cobertura";
@@ -402,6 +419,10 @@ function EstadoFuentes({ data }: { data: PilarSnapshot }) {
       <p>
         <span className="text-white/45">Fabricación. </span>
         {data.panel.costoProductos.unidadesConCosto > 0 && data.panel.costoProductos.unidadesConCosto === data.panel.costoProductos.unidades ? "Cubierta." : "Pendiente. No entra en el neto."}
+      </p>
+      <p>
+        <span className="text-white/45">Registro financiero. </span>
+        {registro.disponible ? `Última alta ${horaArgentina(registro.actualizadoEn)}.` : "La tabla todavía no se lee."} No se mezcla con el neto de PILAR.
       </p>
     </section>
   );
