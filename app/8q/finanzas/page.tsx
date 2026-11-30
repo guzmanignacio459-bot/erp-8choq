@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 
 import { PilarFinanceUnavailable, PilarFinanceView, AccesoFinanzas } from "@/components/8q/pilar-finance-view";
 import { accesoValido, secretoConfigurado } from "@/lib/8q/acceso";
@@ -27,7 +27,10 @@ export default async function FinanzasPage({
   if (publicado) {
     const jar = await cookies();
     const sesion = jar.get("8q_sesion")?.value ?? null;
-    if (!accesoValido(sesion ? decodeURIComponent(sesion) : null, process.env.EIGHTQ_DASHBOARD_SECRET)) {
+    const bearer = (await headers()).get("authorization")?.replace(/^Bearer\s+/i, "") ?? null;
+    const clave = sesion ? decodeURIComponent(sesion) : bearer;
+    const entra = accesoValido(clave, process.env.EIGHTQ_DASHBOARD_SECRET) || accesoValido(clave, process.env.META_8Q_CRON_SECRET);
+    if (!entra) {
       return <AccesoFinanzas rechazado={params.acceso === "no"} />;
     }
   }
@@ -50,6 +53,12 @@ export default async function FinanzasPage({
     );
   }
 
-  const registro = await loadRegistroFinanciero({ acceso: true });
+  const registro = await loadRegistroFinanciero({
+    acceso: true,
+    from: loaded.data.from,
+    to: loaded.data.to,
+    medio: loaded.data.medio,
+    dueno: loaded.data.dueno,
+  });
   return <PilarFinanceView data={loaded.data} registro={registro} />;
 }

@@ -130,7 +130,7 @@ export function PilarFinanceView({ data, registro }: { data: PilarSnapshot; regi
       <RegistroSeparado registro={registro} />
 
       <section className="rounded-3xl border border-orange-400/30 bg-gradient-to-b from-orange-500/15 to-transparent p-5">
-        <p className="text-xs uppercase tracking-[0.16em] text-orange-200/80">{panel.netoFinal == null ? "Neto antes de Meta" : "Neto después de cobros, logística y Meta"}</p>
+        <p className="text-xs uppercase tracking-[0.16em] text-orange-200/80">{panel.netoFinal == null ? "Neto parcial antes de Meta" : "Neto parcial después de cobros, logística y Meta"}</p>
         <p className="mt-3 text-4xl font-semibold tracking-tight sm:text-5xl">{formatMoney(panel.netoFinal ?? panel.netoAntesDeMeta)}</p>
         <p className="mt-3 max-w-xl text-sm leading-6 text-white/70">
           Neto de prendas {formatMoney(panel.netoPrendas)}, menos el envío que PILAR registró a cargo de 8Q.
@@ -142,7 +142,8 @@ export function PilarFinanceView({ data, registro }: { data: PilarSnapshot; regi
             : " Este número ya resta la inversión que informó Meta. El costo de fabricación sigue afuera. No es la ganancia final."}
         </p>
         <p className="mt-3 text-xs text-white/45">
-          {integer.format(data.remitos)} remitos · {integer.format(data.prendas)} prendas · {panel.cierra ? "la cuenta cierra" : "la cuenta no cierra"}
+          {integer.format(data.remitos)} remitos · {integer.format(data.prendas)} prendas · {integer.format(panel.costoProductos.unidades)} unidades · {panel.cierra ? "la cuenta cierra" : "la cuenta no cierra"}
+          {data.financierasAbiertas ? ` · ${integer.format(data.financierasAbiertas)} ventas financieras abiertas, incluidas una vez` : ""}
           {data.dueno ? ` · solo ${data.dueno}` : ""}
         </p>
       </section>
@@ -187,7 +188,7 @@ export function PilarFinanceView({ data, registro }: { data: PilarSnapshot; regi
           label="Costo de productos vendidos"
           value={panel.costoProductos.monto == null ? "Sin costo registrado" : formatMoney(panel.costoProductos.monto)}
           note={`${panel.costoProductos.unidadesConCosto === 0 ? "Ninguna unidad tiene costo registrado." : `${integer.format(panel.costoProductos.unidadesConCosto)} unidades con costo.`} ${integer.format(panel.costoProductos.unidadesSinCosto)} sin costo. Cobertura ${integer.format(Math.round(panel.costoProductos.cobertura * 100))} %. ${panel.costoProductos.estado === "completo" ? "Cobertura completa." : "No cierra la rentabilidad mientras falte una unidad."} Un vacío no es cero.`}
-          source="pilar_prenda_costo, solo vigencias registradas"
+          source="pilar_costo_vigencia, por SKU, propietario y vigencia, en remitos y en ventas financieras abiertas"
         />
         <Metric
           label="Resultado después de costos directos"
@@ -386,12 +387,12 @@ function RegistroSeparado({ registro }: { registro: RegistroFinancieroVista }) {
   return (
     <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
       <h3 className="text-xs uppercase tracking-[0.14em] text-white/45">Registro financiero aparte</h3>
-      <p className="mt-2 text-sm leading-6 text-white/70">Estas ventas no entran en el neto de arriba. El pendiente queda afuera hasta que la comisión esté leída. Cuando PILAR cree el remito de la misma orden, la venta sale de este bloque y queda solo en PILAR.</p>
+      <p className="mt-2 text-sm leading-6 text-white/70">Estas ventas abiertas entran una sola vez en los totales de arriba. Este bloque las sigue aparte hasta que PILAR cree el remito. Cuando eso pasa, salen de acá y quedan solo en PILAR. El pendiente no entra en el neto.</p>
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <Metric label="Ventas conciliadas" value={registro.disponible ? formatMoney(registro.netoRealConciliado) : "Sin tabla"} note={`${integer.format(registro.conciliadas)} órdenes con comisión cerrada.`} source="registro financiero de 8q" />
         <Metric label="Pendientes de conciliación" value={registro.disponible ? formatMoney(registro.cobradoPendiente) : "Sin tabla"} note={`${integer.format(registro.pendientes)} órdenes. Este cobrado no se suma al neto conciliado.`} source="registro financiero de 8q" />
         <Metric label="Inventario pendiente" value={registro.disponible ? integer.format(registro.unidadesInventarioPendiente) : "Sin tabla"} note={`${integer.format(registro.skuAusentes)} líneas con SKU ausente en STOCK MAESTRO. PILAR todavía no descuenta.`} source="prendas del registro" />
-        <Metric label="Última alta del registro" value={registro.actualizadoEn ? horaArgentina(registro.actualizadoEn) : "Sin altas confirmadas"} note="La prueba reversible no deja filas. Meta y PILAR mantienen su propia hora." source="creado_en" />
+        <Metric label="Última alta del registro" value={registro.actualizadoEn ? horaArgentina(registro.actualizadoEn) : "Sin altas confirmadas"} note="La hora es del registro financiero. Meta y PILAR mantienen la suya." source="creado_en" />
       </div>
     </section>
   );
@@ -422,7 +423,7 @@ function EstadoFuentes({ data, registro }: { data: PilarSnapshot; registro: Regi
       </p>
       <p>
         <span className="text-white/45">Registro financiero. </span>
-        {registro.disponible ? `Última alta ${horaArgentina(registro.actualizadoEn)}.` : "La tabla todavía no se lee."} No se mezcla con el neto de PILAR.
+        {registro.disponible ? `Cobertura ${cobertura(data.registroDesde, data.registroHasta)}. Última alta ${horaArgentina(registro.actualizadoEn)}.` : "La tabla todavía no se lee."} Entra una vez en los totales del período.
       </p>
     </section>
   );

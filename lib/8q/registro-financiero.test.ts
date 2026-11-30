@@ -143,6 +143,14 @@ describe("registro financiero", () => {
     expect(source).not.toMatch(/saveRemito|adjustStockForItems|import-orders|import-payment/);
     expect(source).not.toMatch(/INSERT INTO stock_movements/i);
     expect(sql).toMatch(/pilar_vincular_remito_financiero/);
+    const lectura = fs.readFileSync(new URL("./pilar-finance-read.ts", import.meta.url), "utf8");
+    const aporte = fs.readFileSync(new URL("./registro-financiero-read.ts", import.meta.url), "utf8");
+    expect(lectura).toMatch(/aporteRegistroAbierto/);
+    expect(lectura).not.toMatch(/stock_movements/);
+    expect(aporte).toMatch(/estado_vinculo = 'abierto'/);
+    expect(aporte).toMatch(/NOT EXISTS/);
+    expect(aporte).toMatch(/pilar_costo_vigencia/);
+    expect(aporte).toContain(String.raw`mp\s*-`);
     expect(sql).not.toMatch(/RAISE EXCEPTION/);
     expect(sql).not.toMatch(/stock_movements/);
   });

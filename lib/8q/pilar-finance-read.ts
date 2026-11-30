@@ -8,6 +8,7 @@ import { getPrisma } from "@/lib/db/prisma";
 import { elegirCorteMeta, type CampanaMetaLocal, type FilaMetaLocal } from "./meta-8q-corte";
 import { diaCalendario } from "./meta-8q";
 import { cents, resolvePilarPeriod } from "./pilar-finance";
+import { aporteRegistroAbierto } from "./registro-financiero-read";
 import { armarPanel, type PanelRentabilidad } from "./rentabilidad";
 
 const STAGING_HOST = "ep-spring-frog-acago22x-pooler.sa-east-1.aws.neon.tech";
@@ -104,6 +105,9 @@ export type PilarSnapshot = {
   metaSerie: { dia: string; gasto: number; abierto: boolean }[];
   pilarDesde: string | null;
   pilarHasta: string | null;
+  registroDesde: string | null;
+  registroHasta: string | null;
+  financierasAbiertas: number;
   metaDesde: string | null;
   metaHasta: string | null;
   metaEstado: string | null;
@@ -146,6 +150,26 @@ function gate(acceso: boolean): { ok: true } | { ok: false; reason: string } {
 
 function money(value: unknown): number {
   return cents(typeof value === "number" || typeof value === "string" ? value : 0) / 100;
+}
+
+function sumar(izquierda: number, derecha: number): number {
+  return (cents(izquierda) + cents(derecha)) / 100;
+}
+
+function combinarDias(
+  remitos: PilarDay[],
+  financieras: { day: string; cobrado: number; lineas: number; descuentos: number; logistica: number }[]
+): PilarDay[] {
+  const porDia = new Map(remitos.map((dia) => [dia.day, { ...dia }]));
+  for (const fila of financieras) {
+    const actual = porDia.get(fila.day) ?? { day: fila.day, remitos: 0, ventas: 0, prendas: 0, descuentos: 0, envios: 0 };
+    actual.ventas = sumar(actual.ventas, fila.cobrado);
+    actual.prendas += fila.lineas;
+    actual.descuentos = sumar(actual.descuentos, fila.descuentos);
+    actual.envios = sumar(actual.envios, fila.logistica);
+    porDia.set(fila.day, actual);
+  }
+  return [...porDia.values()].sort((a, b) => a.day.localeCompare(b.day));
 }
 
 function qty(value: unknown): number {
@@ -382,21 +406,26 @@ export async function loadPilarFinance(input: {
     const panelRow = panelRows[0];
     const shipping = shippingRows[0];
     const costos = coberturaRows[0];
-    const meta = await leerMetaNeon(prisma, from, to);
+    const [meta, aporte] = await Promise.all([
+      leerMetaNeon(prisma, from, to),
+      aporteRegistroAbierto({ from, to, medio, dueno }),
+    ]);
     const metaEntra = !dueno && !medio;
+    const cmvPilar = costos?.cmv == null ? null : money(costos.cmv);
+    const cmv = cmvPilar == null && aporte.cmv == null ? null : sumar(cmvPilar ?? 0, aporte.cmv ?? 0);
     const panel = armarPanel({
-      bruto: money(panelRow?.bruto),
-      descuentos: money(panelRow?.descuentos),
-      netoPrenda: money(panelRow?.neto),
-      netoReal: money(panelRow?.real),
-      costoMp: money(panelRow?.costo_mp),
-      envioCliente: dueno ? null : money(shipping?.cliente),
-      envioRegistrado8q: dueno ? money(panelRow?.envio_asignado) : money(shipping?.ocho),
+      bruto: sumar(money(panelRow?.bruto), aporte.bruto),
+      descuentos: sumar(money(panelRow?.descuentos), aporte.descuentos),
+      netoPrenda: sumar(money(panelRow?.neto), aporte.netoComercial),
+      netoReal: sumar(money(panelRow?.real), aporte.netoReal),
+      costoMp: sumar(money(panelRow?.costo_mp), aporte.costoMp),
+      envioCliente: dueno ? null : sumar(money(shipping?.cliente), aporte.envioCliente),
+      envioRegistrado8q: dueno ? sumar(money(panelRow?.envio_asignado), aporte.logisticaLineas) : sumar(money(shipping?.ocho), aporte.logisticaCabecera),
       sinEtiqueta: dueno ? null : qty(shipping?.sin_etiqueta),
       corteEnvio: dueno ? "prenda" : "cabecera",
-      unidades: qty(panelRow?.unidades),
-      unidadesConCosto: qty(costos?.con_costo),
-      cmvRegistrado: costos?.cmv == null ? null : money(costos.cmv),
+      unidades: qty(panelRow?.unidades) + aporte.unidades,
+      unidadesConCosto: qty(costos?.con_costo) + aporte.unidadesConCosto,
+      cmvRegistrado: cmv,
       metaGasto: meta.gasto,
       metaCompras: meta.compras,
       metaValor: meta.valorCompras,
@@ -415,6 +444,8 @@ export async function loadPilarFinance(input: {
     const [cobertura] = await prisma.$queryRaw<{
       pilar_desde: string | null;
       pilar_hasta: string | null;
+      registro_desde: string | null;
+      registro_hasta: string | null;
       meta_desde: string | null;
       meta_hasta: string | null;
       meta_estado: string | null;
@@ -422,6 +453,8 @@ export async function loadPilarFinance(input: {
       SELECT
         (SELECT min(fecha_venta)::text FROM pilar_remitos WHERE duplicado = false) AS pilar_desde,
         (SELECT max(fecha_venta)::text FROM pilar_remitos WHERE duplicado = false) AS pilar_hasta,
+        (SELECT min(fecha_venta)::text FROM pilar_venta_financiera WHERE estado_vinculo = 'abierto') AS registro_desde,
+        (SELECT max(fecha_venta)::text FROM pilar_venta_financiera WHERE estado_vinculo = 'abierto') AS registro_hasta,
         (SELECT min(day)::text FROM meta_8q_insight_daily WHERE ad_account_id = ${CUENTA_META}) AS meta_desde,
         (SELECT max(day)::text FROM meta_8q_insight_daily WHERE ad_account_id = ${CUENTA_META}) AS meta_hasta,
         (SELECT last_status FROM meta_8q_sync_cursor WHERE ad_account_id = ${CUENTA_META}) AS meta_estado
@@ -434,19 +467,19 @@ export async function loadPilarFinance(input: {
         to,
         medio,
         dueno,
-        owners: ownerRows.map((row) => row.owner),
+        owners: [...new Set([...ownerRows.map((row) => row.owner), ...aporte.owners])],
         panel,
         methods: methods.map((row) => row.metodo).filter(Boolean),
         remitos: qty(sale?.remitos),
-        prendas: qty(garment?.prendas),
-        ventas: money(sale?.ventas),
+        prendas: qty(garment?.prendas) + aporte.lineas,
+        ventas: sumar(money(sale?.ventas), aporte.cobrado),
         netoMp: money(sale?.neto),
         costoMp: money(sale?.costo),
-        descuentos: money(garment?.descuentos),
-        envios: money(garment?.envios),
-        netoPrenda: money(garment?.neto),
-        unidades8q: money(garment?.unidades_8q),
-        unidadesScnl: money(garment?.unidades_scnl),
+        descuentos: sumar(money(garment?.descuentos), aporte.descuentos),
+        envios: sumar(money(garment?.envios), dueno ? aporte.logisticaLineas : aporte.logisticaCabecera),
+        netoPrenda: sumar(money(garment?.neto), aporte.netoComercial),
+        unidades8q: sumar(money(garment?.unidades_8q), aporte.unidades8q),
+        unidadesScnl: sumar(money(garment?.unidades_scnl), aporte.unidadesScnl),
         unidadesOtras: money(garment?.unidades_otras),
         inferidas: qty(garment?.inferidas),
         pendientes: qty(sale?.pendientes) + qty(garment?.pendientes),
@@ -454,17 +487,17 @@ export async function loadPilarFinance(input: {
         cobroRemitos: qty(collection?.remitos),
         costoAcreditado: money(collection?.costo),
         months: monthRows,
-        saleDays: saleDays.map((row) => {
+        saleDays: combinarDias(saleDays.map((row) => {
           const extra = byGarmentDay.get(row.day);
           return {
-            day: row.day,
+            day: row.day.slice(0, 10),
             remitos: qty(row.remitos),
             ventas: money(row.ventas),
             prendas: qty(extra?.prendas),
             descuentos: money(extra?.descuentos),
             envios: money(extra?.envios),
           };
-        }),
+        }), aporte.dias),
         collectionDays: collectionDays.map((row) => ({
           day: row.day,
           remitos: qty(row.remitos),
@@ -501,6 +534,9 @@ export async function loadPilarFinance(input: {
         metaSerie: meta.serie,
         pilarDesde: text(cobertura?.pilar_desde),
         pilarHasta: text(cobertura?.pilar_hasta),
+        registroDesde: text(cobertura?.registro_desde),
+        registroHasta: text(cobertura?.registro_hasta),
+        financierasAbiertas: aporte.ordenes,
         metaDesde: text(cobertura?.meta_desde),
         metaHasta: text(cobertura?.meta_hasta),
         metaEstado: cobertura?.meta_estado ? String(cobertura.meta_estado) : null,
