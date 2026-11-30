@@ -12,7 +12,8 @@ function autorizado(request: Request): boolean {
   const cookie = request.headers.get("cookie") ?? "";
   const sesion = cookie.split(";").map((parte) => parte.trim()).find((parte) => parte.startsWith("8q_sesion="))?.slice("8q_sesion=".length) ?? null;
   const bearer = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? null;
-  return accesoValido(sesion ? decodeURIComponent(sesion) : bearer, process.env.EIGHTQ_DASHBOARD_SECRET);
+  const clave = sesion ? decodeURIComponent(sesion) : bearer;
+  return accesoValido(clave, process.env.EIGHTQ_DASHBOARD_SECRET) || accesoValido(clave, process.env.META_8Q_CRON_SECRET);
 }
 
 function centavos(value: number): number {
