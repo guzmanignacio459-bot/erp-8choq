@@ -15,6 +15,10 @@ function formatMoney(value: number): string {
   return money.format(value);
 }
 
+function cantidadLeida(valor: number | null): string {
+  return valor == null ? "sin lectura" : integer.format(valor);
+}
+
 function horaArgentina(iso: string | null): string {
   if (!iso) return "sin hora de lectura";
   const date = new Date(iso);
@@ -22,9 +26,25 @@ function horaArgentina(iso: string | null): string {
   return new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Buenos_Aires", dateStyle: "short", timeStyle: "short" }).format(date);
 }
 
+function pedidosDe(data: PilarSnapshot): number {
+  return data.remitos + data.financierasAbiertas;
+}
+
 function roasFinanciero(panel: PilarSnapshot["panel"]): string {
   if (!panel.meta.entraEnElNeto || panel.meta.gasto == null || panel.meta.gasto <= 0) return "No se calcula";
   return (panel.netoPrendas / panel.meta.gasto).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function cpaFinanciero(data: PilarSnapshot): string {
+  const pedidos = pedidosDe(data);
+  if (!data.panel.meta.entraEnElNeto || data.panel.meta.gasto == null || pedidos <= 0) return "No se calcula";
+  return formatMoney(data.panel.meta.gasto / pedidos);
+}
+
+function ticketPromedio(data: PilarSnapshot): string {
+  const pedidos = pedidosDe(data);
+  if (pedidos <= 0) return "Sin pedidos";
+  return formatMoney(data.ventas / pedidos);
 }
 
 function notaEnvio(panel: PilarSnapshot["panel"], dueno: string): string {
@@ -42,6 +62,7 @@ export function PilarFilters({
   dueno,
   methods,
   owners,
+  recorte = "",
 }: {
   from: string;
   to: string;
@@ -49,6 +70,7 @@ export function PilarFilters({
   dueno: string;
   methods: string[];
   owners: string[];
+  recorte?: string;
 }) {
   return (
     <form
@@ -86,6 +108,12 @@ export function PilarFilters({
         Aplicar
       </button>
       <div className="flex gap-2 overflow-x-auto sm:col-span-2">
+        <RecorteLink recorte="hoy" label="Hoy" activo={recorte === "hoy"} medio={medio} dueno={dueno} />
+        <RecorteLink recorte="ayer" label="Ayer" activo={recorte === "ayer"} medio={medio} dueno={dueno} />
+        <RecorteLink recorte="7d" label="Últimos 7 días" activo={recorte === "7d"} medio={medio} dueno={dueno} />
+        <RecorteLink recorte="mes" label="Este mes" activo={recorte === "mes"} medio={medio} dueno={dueno} />
+      </div>
+      <div className="flex gap-2 overflow-x-auto sm:col-span-2">
         <MonthLink href="/8q/finanzas?from=2026-08-01&to=2026-08-31" label="Agosto" />
         <MonthLink href="/8q/finanzas?from=2026-09-01&to=2026-09-30" label="Septiembre" />
         <MonthLink href="/8q/finanzas?from=2026-10-01&to=2026-10-31" label="Octubre" />
@@ -104,6 +132,29 @@ function MonthLink({ href, label }: { href: string; label: string }) {
   );
 }
 
+function RecorteLink({
+  recorte,
+  label,
+  activo,
+  medio,
+  dueno,
+}: {
+  recorte: string;
+  label: string;
+  activo: boolean;
+  medio: string;
+  dueno: string;
+}) {
+  const query = new URLSearchParams({ recorte });
+  if (medio) query.set("medio", medio);
+  if (dueno) query.set("dueno", dueno);
+  return (
+    <a href={`/8q/finanzas?${query}`} className={`shrink-0 rounded-full px-3 py-2 text-xs ${activo ? "bg-orange-500 font-semibold text-black" : "border border-white/10 text-white/80"}`}>
+      {label}
+    </a>
+  );
+}
+
 function Metric({ label, value, note, source }: { label: string; value: string; note: string; source: string }) {
   return (
     <article className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
@@ -115,7 +166,7 @@ function Metric({ label, value, note, source }: { label: string; value: string; 
   );
 }
 
-export function PilarFinanceView({ data, registro }: { data: PilarSnapshot; registro: RegistroFinancieroVista }) {
+export function PilarFinanceView({ data, registro, recorte = "" }: { data: PilarSnapshot; registro: RegistroFinancieroVista; recorte?: string }) {
   const panel = data.panel;
   return (
     <div className="space-y-5 text-white">
@@ -124,90 +175,127 @@ export function PilarFinanceView({ data, registro }: { data: PilarSnapshot; regi
         <h2 className="text-2xl font-semibold tracking-tight">Finanzas</h2>
       </div>
 
-      <PilarFilters from={data.from} to={data.to} medio={data.medio} dueno={data.dueno} methods={data.methods} owners={data.owners} />
+      <PilarFilters from={data.from} to={data.to} medio={data.medio} dueno={data.dueno} methods={data.methods} owners={data.owners} recorte={recorte} />
 
+      {registro.sincronizacion.ajustes != null && registro.sincronizacion.ajustes > 0 ? (
+        <p className="rounded-2xl border border-orange-300/40 bg-orange-500/15 px-4 py-3 text-sm text-orange-100">
+          Alerta financiera: {integer.format(registro.sincronizacion.ajustes)} ajustes pendientes de aplicar. Una devolución o un contracargo no reescribe la venta conciliada. El neto parcial no está cerrado.
+        </p>
+      ) : null}
       <EstadoFuentes data={data} registro={registro} />
       <RegistroSeparado registro={registro} />
 
       <section className="rounded-3xl border border-orange-400/30 bg-gradient-to-b from-orange-500/15 to-transparent p-5">
-        <p className="text-xs uppercase tracking-[0.16em] text-orange-200/80">{panel.netoFinal == null ? "Neto parcial antes de Meta" : "Neto parcial después de cobros, logística y Meta"}</p>
-        <p className="mt-3 text-4xl font-semibold tracking-tight sm:text-5xl">{formatMoney(panel.netoFinal ?? panel.netoAntesDeMeta)}</p>
+        <p className="text-xs uppercase tracking-[0.16em] text-orange-200/80">{panel.resultadoConocido == null ? "Neto antes de la publicidad compatible" : "Dinero restante"}</p>
+        <p className="mt-3 text-4xl font-semibold tracking-tight sm:text-5xl">{formatMoney(panel.resultadoConocido ?? panel.netoAntesDeMeta)}</p>
         <p className="mt-3 max-w-xl text-sm leading-6 text-white/70">
-          Neto de prendas {formatMoney(panel.netoPrendas)}, menos el envío que PILAR registró a cargo de 8Q.
-          El descuento, el costo de Mercado Pago y el 0,6 % de las transferencias ya están en ese neto y no se restan otra vez.
-          {panel.netoFinal == null
+          Neto real de prendas {formatMoney(panel.netoPrendas)}, menos la logística a cargo de 8Q y el gasto de Meta en día argentino.
+          Las comisiones ya están dentro de ese neto y no se restan otra vez.
+          {panel.resultadoConocido == null
             ? panel.meta.gasto == null
-              ? " La publicidad no entra: no hay gasto de esta cuenta en el período."
-              : " La publicidad se muestra al lado y no se resta: el filtro parte las ventas y el gasto de la cuenta no se puede partir."
-            : " Este número ya resta la inversión que informó Meta. El costo de fabricación sigue afuera. No es la ganancia final."}
+              ? " No hay gasto en día argentino para este recorte. El gasto de otra zona, si existe, queda aparte y no se suma."
+              : " La publicidad se muestra al lado y no se resta: el filtro parte las ventas y el gasto no se puede partir."
+            : " Este número resta solo el gasto compatible y la fabricación que ya tiene snapshot. Lo que no tiene costo no vale cero. No es la ganancia final."}
+          {data.metaGastoResidual != null ? ` Gasto residual de otra zona: ${formatMoney(data.metaGastoResidual)}. ${data.metaAviso}` : ""}
+          {registro.sincronizacion.ajustes != null && registro.sincronizacion.ajustes > 0
+            ? " Hay ajustes financieros pendientes de aplicar, así que este neto no queda cerrado."
+            : ""}
         </p>
         <p className="mt-3 text-xs text-white/45">
-          {integer.format(data.remitos)} remitos · {integer.format(data.prendas)} prendas · {integer.format(panel.costoProductos.unidades)} unidades · {panel.cierra ? "la cuenta cierra" : "la cuenta no cierra"}
+          {integer.format(data.remitos)} remitos · {integer.format(data.remitos + data.financierasAbiertas)} pedidos · {integer.format(data.prendas)} prendas · {integer.format(panel.costoProductos.unidades)} unidades · {panel.cierra ? "la cuenta cierra" : "la cuenta no cierra"}
           {data.financierasAbiertas ? ` · ${integer.format(data.financierasAbiertas)} ventas financieras abiertas, incluidas una vez` : ""}
           {data.dueno ? ` · solo ${data.dueno}` : ""}
         </p>
       </section>
 
+      <section className="space-y-3 rounded-2xl border border-white/10 p-4">
+        <h3 className="text-lg font-semibold">Gasto de Meta por cuenta</h3>
+        {data.metaCuentas.length === 0 ? (
+          <p className="text-sm text-white/60">No hay días leídos en este recorte. No se muestra cero.</p>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {data.metaCuentas.map((cuenta) => (
+              <li key={`${cuenta.id}-${cuenta.zona}-${cuenta.moneda}`} className="rounded-xl border border-white/10 px-3 py-2">
+                <span className="font-medium">{cuenta.nombre}</span>
+                {" · "}{formatMoney(cuenta.gasto)}
+                {" · "}{cuenta.moneda || "sin moneda"}
+                {" · "}{cuenta.zona}
+                {cuenta.compatible ? " · entra en el total" : " · no se suma al día argentino"}
+                {cuenta.diaAbierto ? ` · día abierto ${cuenta.diaAbierto}` : ""}
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="text-xs text-white/40">{data.metaAviso} Sincronizado {horaArgentina(data.metaLeidoEl)}.</p>
+      </section>
+
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Metric label="Ventas brutas" value={formatMoney(panel.ventasBrutas)} note="Precio de lista por cantidad, antes del descuento. No incluye envío." source="precio unitario × cantidad" />
-        <Metric label="Costos Mercado Pago" value={formatMoney(panel.costosMp)} note={`Las transferencias no están acá. Su 0,6 % ya está en el neto: ${formatMoney(panel.deduccionTransferencia)}.`} source="mp_total_cost_asignado_real" />
-        <Metric label="Transferencias" value={formatMoney(panel.deduccionTransferencia)} note="El 0,6 % ya está dentro del neto real de la prenda. No se resta otra vez." source="neto de prenda − neto real − costo de Mercado Pago" />
+        <Metric label="Facturación efectiva" value={formatMoney(data.ventas)} note={data.dueno ? "Con propietario, el total cobrado de la cabecera no se parte." : "Total de la venta. No es el precio de lista y no incluye un envío aparte de ese total."} source="total_final de PILAR + total cobrado del registro abierto" />
+        <Metric label="Comisiones y financiación" value={formatMoney(panel.costosMp)} note={`Costo de Mercado Pago ya asignado a la prenda. El 0,6 % de las transferencias es ${formatMoney(panel.deduccionTransferencia)} y ya está dentro del neto, así que no se suma acá.`} source="mp_total_cost_real y comisión asignada" />
+        <Metric label="Neto real de prendas" value={formatMoney(panel.netoPrendas)} note="Después de descuento, comisión y el 0,6 %. No resta logística ni publicidad." source="neto real de la prenda" />
         <Metric
-          label="Envíos pagados por 8Q"
+          label="Logística"
           value={panel.envios.registrado8q == null ? "Sin datos suficientes" : formatMoney(panel.envios.registrado8q)}
           note={notaEnvio(panel, data.dueno)}
           source={panel.envios.corte === "prenda" ? "shipping_asignado" : "shipping_owner_cost"}
         />
         <Metric
-          label="Inversión Meta Ads"
-          value={panel.meta.gasto == null ? "Sin datos en el período" : formatMoney(panel.meta.gasto)}
+          label="Gasto total de Meta"
+          value={panel.meta.gasto == null ? "Sin día argentino" : formatMoney(panel.meta.gasto)}
           note={panel.meta.gasto == null
-            ? "No hay días con gasto de 8Q INDUMENTARIA en este recorte. No se muestra cero."
-            : `Compras ${integer.format(panel.meta.compras ?? 0)} · valor ${formatMoney(panel.meta.valorCompras ?? 0)} · impresiones ${panel.meta.impresiones == null ? "sin dato" : integer.format(panel.meta.impresiones)} · clics ${panel.meta.clics == null ? "sin dato" : integer.format(panel.meta.clics)}. Días cerrados ${data.metaGastoCerrado == null ? "sin dato" : formatMoney(data.metaGastoCerrado)}. Día en curso ${data.metaGastoAbierto == null ? "ninguno" : formatMoney(data.metaGastoAbierto)}. ${data.metaAviso}`}
-          source={panel.meta.gasto == null ? "act_10202653580793000" : `act_10202653580793000 · ${data.metaZona} · sincronizado ${horaArgentina(data.metaLeidoEl)} · Neon`}
+            ? `No hay gasto en pesos con día de Argentina. Residual ${data.metaGastoResidual == null ? "sin dato" : formatMoney(data.metaGastoResidual)}. ${data.metaAviso}`
+            : `Días cerrados ${data.metaGastoCerrado == null ? "ninguno" : formatMoney(data.metaGastoCerrado)}. Día en curso ${data.metaGastoAbierto == null ? "ninguno" : formatMoney(data.metaGastoAbierto)}. Residual de otra zona ${data.metaGastoResidual == null ? "ninguno" : formatMoney(data.metaGastoResidual)}. ${data.metaAviso}`}
+          source={`${data.metaZona} · sincronizado ${horaArgentina(data.metaLeidoEl)}`}
         />
         <Metric
-          label="ROAS atribuido"
-          value={panel.meta.roas == null ? "Sin dato" : String(panel.meta.roas)}
-          note="Valor de compras que atribuye Meta ÷ gasto diario de la cuenta."
-          source="purchase value / spend"
+          label="Costos de fabricación conocidos"
+          value={panel.costoProductos.monto == null ? "Sin costo registrado" : formatMoney(panel.costoProductos.monto)}
+          note={`${panel.costoProductos.unidadesConCosto === 0 ? "Ninguna unidad tiene snapshot de costo." : `${integer.format(panel.costoProductos.unidadesConCosto)} unidades con costo congelado.`} ${integer.format(panel.costoProductos.unidadesSinCosto)} sin costo. Cobertura ${integer.format(Math.round(panel.costoProductos.cobertura * 100))} %. ${panel.costoProductos.estado === "completo" ? "Cobertura completa." : "Lo que falta no se toma como cero."}`}
+          source="pilar_prenda_costo, snapshot de remitos y de ventas financieras"
         />
         <Metric
-          label="CPA"
-          value={panel.meta.cpa == null ? "Sin compras" : formatMoney(panel.meta.cpa)}
-          note="Gasto diario de la cuenta ÷ compras atribuidas."
-          source="spend / purchases"
+          label="Dinero restante"
+          value={panel.resultadoConocido == null ? "Sin publicidad compatible" : formatMoney(panel.resultadoConocido)}
+          note={panel.costoProductos.unidadesConCosto === 0
+            ? "No se restó fabricación: no hay snapshot. Resta el gasto compatible y la logística. No es la ganancia final."
+            : "Resta la fabricación que ya tiene snapshot y el gasto en día argentino. Las unidades sin costo siguen afuera. No es la ganancia final."}
+          source="neto real − logística − Meta compatible − fabricación conocida"
         />
         <Metric
           label="ROAS financiero"
           value={roasFinanciero(panel)}
-          note="Neto real de prendas ÷ gasto diario de la cuenta. No usa el valor de compra de Meta. No se calcula si el filtro parte las ventas."
-          source="neto_prenda_real / spend"
+          note="Neto real de prendas ÷ gasto compatible. No usa el valor de compra de Meta ni el gasto de otra zona."
+          source="neto_prenda_real / gasto en día argentino"
+        />
+        <Metric label="Pedidos" value={integer.format(pedidosDe(data))} note={`${integer.format(data.remitos)} remitos y ${integer.format(data.financierasAbiertas)} ventas financieras abiertas. Una orden que ya está en PILAR no se cuenta dos veces.`} source="remitos + registro abierto" />
+        <Metric label="CPA financiero" value={cpaFinanciero(data)} note="Gasto compatible ÷ pedidos. No usa las compras que atribuye Meta." source="gasto en día argentino / pedidos" />
+        <Metric label="Ticket promedio" value={ticketPromedio(data)} note="Facturación efectiva ÷ pedidos." source="total cobrado / pedidos" />
+        <Metric label="Ventas brutas" value={formatMoney(panel.ventasBrutas)} note="Precio de lista por cantidad, antes del descuento. No es la facturación efectiva." source="precio unitario × cantidad" />
+        <Metric label="Transferencias" value={formatMoney(panel.deduccionTransferencia)} note="El 0,6 % ya está dentro del neto real de la prenda. No se resta otra vez." source="neto de prenda − neto real − costo de Mercado Pago" />
+        <Metric
+          label="ROAS atribuido"
+          value={panel.meta.roas == null ? "Sin dato" : String(panel.meta.roas)}
+          note="Valor de compras que atribuye Meta ÷ gasto compatible. No es el ROAS financiero."
+          source="purchase value / spend"
         />
         <Metric
-          label="Costo de productos vendidos"
-          value={panel.costoProductos.monto == null ? "Sin costo registrado" : formatMoney(panel.costoProductos.monto)}
-          note={`${panel.costoProductos.unidadesConCosto === 0 ? "Ninguna unidad tiene costo registrado." : `${integer.format(panel.costoProductos.unidadesConCosto)} unidades con costo.`} ${integer.format(panel.costoProductos.unidadesSinCosto)} sin costo. Cobertura ${integer.format(Math.round(panel.costoProductos.cobertura * 100))} %. ${panel.costoProductos.estado === "completo" ? "Cobertura completa." : "No cierra la rentabilidad mientras falte una unidad."} Un vacío no es cero.`}
-          source="pilar_costo_vigencia, por SKU, propietario y vigencia, en remitos y en ventas financieras abiertas"
-        />
-        <Metric
-          label="Resultado después de costos directos"
+          label="Resultado con cobertura completa"
           value={panel.resultadoDirecto == null ? "Incompleto" : formatMoney(panel.resultadoDirecto)}
-          note="Aparece solo cuando todas las unidades tienen costo y la publicidad entra en el neto. No es la ganancia final."
+          note="Aparece solo cuando todas las unidades tienen costo y la publicidad entra en el neto. Mientras falte una, no hay beneficio definitivo."
           source="neto después de Meta − costo registrado"
         />
         <Metric label="Margen por producto" value="No se calcula" note="Falta el costo de cada variante. El precio de venta no se usa como costo." source="margen bloqueado" />
       </section>
 
       <p className="text-sm leading-6 text-white/55">
-        Neto después de cobros, logística y Meta = neto real de prendas − logística registrada a cargo de 8Q − suma de los días publicitarios. Mercado Pago y el 0,6 % ya están en el neto real. El costo de fabricación y los impuestos publicitarios siguen pendientes. Cada día es de Los Ángeles, no de Argentina.
+        Dinero restante = neto real de prendas − logística a cargo de 8Q − gasto de Meta en día argentino − fabricación conocida. Comisiones y el 0,6 % ya están en el neto real. Un día de otra zona no entra en esa resta.
         {data.run ? ` Corrida ${data.run.id}.` : ""}
       </p>
 
       {data.metaSerie.length > 0 ? (
         <section className="space-y-3">
-          <h3 className="text-lg font-semibold">Inversión por día de Los Ángeles</h3>
-          <p className="text-sm leading-6 text-white/55">Lectura {horaArgentina(data.metaLeidoEl)}, hora de Argentina. El día marcado sigue abierto en la cuenta y no es un día de Argentina.</p>
+          <h3 className="text-lg font-semibold">Gasto por día argentino</h3>
+          <p className="text-sm leading-6 text-white/55">Lectura {horaArgentina(data.metaLeidoEl)}, hora de Argentina. El día marcado sigue abierto y puede cambiar.</p>
           <div className="overflow-x-auto rounded-2xl border border-white/10">
             <table className="w-full min-w-[420px] text-left text-sm">
               <thead className="text-xs uppercase text-white/40">
@@ -219,6 +307,33 @@ export function PilarFinanceView({ data, registro }: { data: PilarSnapshot; regi
               </thead>
               <tbody>
                 {data.metaSerie.map((dia) => (
+                  <tr key={dia.dia} className="border-t border-white/10">
+                    <td className="px-3 py-3">{dia.dia}</td>
+                    <td className="px-3 py-3">{formatMoney(dia.gasto)}</td>
+                    <td className="px-3 py-3">{dia.abierto ? "En curso" : "Cerrado"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {data.metaSerieResidual.length > 0 ? (
+        <section className="space-y-3">
+          <h3 className="text-lg font-semibold">Gasto residual de otra zona</h3>
+          <p className="text-sm leading-6 text-white/55">Estos días no son el día comercial argentino. Están leídos y no entran en el gasto total ni en el dinero restante.</p>
+          <div className="overflow-x-auto rounded-2xl border border-white/10">
+            <table className="w-full min-w-[420px] text-left text-sm">
+              <thead className="text-xs uppercase text-white/40">
+                <tr>
+                  <th className="px-3 py-3 font-medium">Etiqueta de la cuenta</th>
+                  <th className="px-3 py-3 font-medium">Gasto</th>
+                  <th className="px-3 py-3 font-medium">Estado</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.metaSerieResidual.map((dia) => (
                   <tr key={dia.dia} className="border-t border-white/10">
                     <td className="px-3 py-3">{dia.dia}</td>
                     <td className="px-3 py-3">{formatMoney(dia.gasto)}</td>
@@ -410,8 +525,20 @@ function EstadoFuentes({ data, registro }: { data: PilarSnapshot; registro: Regi
       </p>
       <p>
         <span className="text-white/45">Meta. </span>
-        Última lectura {horaArgentina(data.metaLeidoEl)} · cobertura {cobertura(data.metaDesde, data.metaHasta)}. {atrasada ? "Atrasada." : "Al día."}
+        Última sincronización {horaArgentina(data.metaLeidoEl)} · cobertura {cobertura(data.metaDesde, data.metaHasta)}. {atrasada ? "Atrasada." : "Al día."}
         {data.metaDiaAbierto ? ` Día abierto ${data.metaDiaAbierto}.` : ""}
+      </p>
+      <p>
+        <span className="text-white/45">Ventas. </span>
+        {registro.sincronizacion.lectura === "sin_lectura"
+          ? "Sin lectura de la sincronización. No es un cero."
+          : registro.sincronizacion.modo === "automatico" ? "Automática." : "El cron remoto sigue apagado."}
+        {" "}Última sincronización {registro.sincronizacion.ultima ? horaArgentina(registro.sincronizacion.ultima) : "sin sincronización"}.
+        {" "}Nuevas conciliadas {cantidadLeida(registro.sincronizacion.nuevas)}. Pendientes {cantidadLeida(registro.sincronizacion.reintentos)}.
+        {" "}Errores {cantidadLeida(registro.sincronizacion.errores)}{registro.sincronizacion.error ? ` · ${registro.sincronizacion.error}` : ""}.
+        {" "}Ajustes pendientes {cantidadLeida(registro.sincronizacion.ajustes)}.
+        {" "}Abiertas {cantidadLeida(registro.sincronizacion.abiertas)}. Vinculadas a PILAR {cantidadLeida(registro.sincronizacion.vinculadas)}.
+        {" "}Cobertura del registro {cobertura(registro.sincronizacion.coberturaDesde, registro.sincronizacion.coberturaHasta)}.
       </p>
       <p>
         <span className="text-white/45">Conexión. </span>
@@ -419,7 +546,11 @@ function EstadoFuentes({ data, registro }: { data: PilarSnapshot; registro: Regi
       </p>
       <p>
         <span className="text-white/45">Fabricación. </span>
-        {data.panel.costoProductos.unidadesConCosto > 0 && data.panel.costoProductos.unidadesConCosto === data.panel.costoProductos.unidades ? "Cubierta." : "Pendiente. No entra en el neto."}
+        {data.panel.costoProductos.unidades > 0 && data.panel.costoProductos.unidadesConCosto === data.panel.costoProductos.unidades
+          ? "Cubierta."
+          : data.panel.costoProductos.unidadesConCosto > 0
+            ? "Parcial. Lo que falta no entra en el neto."
+            : "Sin costos cargados. La cobertura está ausente y no entra en el neto."}
       </p>
       <p>
         <span className="text-white/45">Registro financiero. </span>

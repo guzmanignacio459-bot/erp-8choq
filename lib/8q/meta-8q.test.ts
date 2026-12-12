@@ -11,7 +11,10 @@ import {
   estadoToken,
   planDeLectura,
   ventanaIncremental,
+  cabeEnRecuperacion,
 } from "./meta-8q";
+import { recorteComercial } from "./periodos-8q";
+import { CUENTAS_8Q } from "./meta-8q-cron";
 
 const ENV = {
   META_8Q_APP_ID: "app-8q",
@@ -113,6 +116,17 @@ describe("meta 8q", () => {
     const sinToken = await listarCuentasMeta8q({}, fetchImpl as typeof fetch);
     expect(sinToken.estado).toBe("sin_conectar");
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("recupera solo una cuenta reciente y recorta por el día argentino", () => {
+    expect(CUENTAS_8Q).toEqual(["act_2254452668808695", "act_10202653580793000"]);
+    expect(cabeEnRecuperacion("2026-12-06", "2026-12-12")).toBe(true);
+    expect(cabeEnRecuperacion("2014-02-22", "2026-12-12")).toBe(false);
+    expect(recorteComercial("hoy", "2026-12-12")).toEqual({ from: "2026-12-12", to: "2026-12-12" });
+    expect(recorteComercial("ayer", "2026-12-12")).toEqual({ from: "2026-12-11", to: "2026-12-11" });
+    expect(recorteComercial("7d", "2026-12-12")).toEqual({ from: "2026-12-06", to: "2026-12-12" });
+    expect(recorteComercial("mes", "2026-12-12")).toEqual({ from: "2026-12-01", to: "2026-12-12" });
+    expect(recorteComercial("otro", "2026-12-12")).toBeNull();
   });
 });
 

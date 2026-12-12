@@ -3,6 +3,13 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { planDeLectura } from "./meta-8q.ts";
 
 export const CUENTA_8Q = "act_10202653580793000";
+export const CUENTA_8Q_ARGENTINA = "act_2254452668808695";
+export const CUENTAS_8Q = [CUENTA_8Q_ARGENTINA, CUENTA_8Q] as const;
+export const ZONA_COMERCIAL = "America/Argentina/Buenos_Aires";
+
+export function zonaComercialArgentina(zona: string): boolean {
+  return zona === ZONA_COMERCIAL || zona.startsWith("America/Argentina/");
+}
 export const EXPRESION_FUTURA = "*/15 * * * *";
 export const FRESCURA_MS = 30 * 60 * 1000;
 

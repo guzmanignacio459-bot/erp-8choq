@@ -5,15 +5,19 @@ import { secretoConfigurado } from "./acceso";
 import { maskDatabaseUrl } from "@/lib/db/assert-staging";
 import { getPrisma } from "@/lib/db/prisma";
 
-import { elegirCorteMeta, type CampanaMetaLocal, type FilaMetaLocal } from "./meta-8q-corte";
+import { campanasDelPeriodo, separarCuentasMeta, type CampanaMetaLocal, type CuentaMetaPeriodo, type FilaMetaLocal } from "./meta-8q-corte";
 import { diaCalendario } from "./meta-8q";
+import { CUENTA_8Q, CUENTA_8Q_ARGENTINA, ZONA_COMERCIAL } from "./meta-8q-cron";
 import { cents, resolvePilarPeriod } from "./pilar-finance";
 import { aporteRegistroAbierto } from "./registro-financiero-read";
 import { armarPanel, type PanelRentabilidad } from "./rentabilidad";
 
 const STAGING_HOST = "ep-spring-frog-acago22x-pooler.sa-east-1.aws.neon.tech";
 const STAGING_DATABASE = "neondb";
-const CUENTA_META = "act_10202653580793000";
+const NOMBRE_CUENTA: Record<string, string> = {
+  [CUENTA_8Q_ARGENTINA]: "8Q | Argentina | 2027",
+  [CUENTA_8Q]: "8Q INDUMENTARIA",
+};
 
 export type PilarMonth = {
   mes: string;
@@ -97,12 +101,15 @@ export type PilarSnapshot = {
   run: { id: string; status: string; readAt: string; sourceRows: number } | null;
   metaAviso: string;
   metaCampanas: CampanaMetaLocal[];
+  metaCuentas: CuentaMetaPeriodo[];
+  metaGastoResidual: number | null;
   metaLeidoEl: string | null;
   metaZona: string;
   metaDiaAbierto: string | null;
   metaGastoCerrado: number | null;
   metaGastoAbierto: number | null;
   metaSerie: { dia: string; gasto: number; abierto: boolean }[];
+  metaSerieResidual: { dia: string; gasto: number; abierto: boolean }[];
   pilarDesde: string | null;
   pilarHasta: string | null;
   registroDesde: string | null;
@@ -373,20 +380,11 @@ export async function loadPilarFinance(input: {
           ${method}
       `),
       prisma.$queryRaw<{ con_costo: string; cmv: string | null }[]>(Prisma.sql`
-        SELECT coalesce(sum(p.cantidad) FILTER (WHERE v.costo_unitario IS NOT NULL), 0)::text AS con_costo,
-               sum(round(v.costo_unitario * p.cantidad, 2)) FILTER (WHERE v.costo_unitario IS NOT NULL)::text AS cmv
+        SELECT coalesce(sum(p.cantidad) FILTER (WHERE s.costo_total IS NOT NULL), 0)::text AS con_costo,
+               sum(s.costo_total)::text AS cmv
         FROM pilar_prendas p
         JOIN pilar_remitos r ON r.id_remito = p.id_remito AND r.duplicado = false
-        LEFT JOIN LATERAL (
-          SELECT costo_unitario
-          FROM pilar_costo_vigencia v
-          WHERE v.owner = p.owner
-            AND v.sku = p.sku
-            AND v.vigente_desde <= r.fecha_venta
-            AND v.costo_unitario IS NOT NULL
-          ORDER BY v.vigente_desde DESC
-          LIMIT 1
-        ) v ON true
+        LEFT JOIN pilar_prenda_costo s ON s.prenda_id = 'R:' || p.id
         WHERE r.fecha_venta >= ${from}::date
           AND r.fecha_venta <= ${to}::date
           ${method}
@@ -455,9 +453,9 @@ export async function loadPilarFinance(input: {
         (SELECT max(fecha_venta)::text FROM pilar_remitos WHERE duplicado = false) AS pilar_hasta,
         (SELECT min(fecha_venta)::text FROM pilar_venta_financiera WHERE estado_vinculo = 'abierto') AS registro_desde,
         (SELECT max(fecha_venta)::text FROM pilar_venta_financiera WHERE estado_vinculo = 'abierto') AS registro_hasta,
-        (SELECT min(day)::text FROM meta_8q_insight_daily WHERE ad_account_id = ${CUENTA_META}) AS meta_desde,
-        (SELECT max(day)::text FROM meta_8q_insight_daily WHERE ad_account_id = ${CUENTA_META}) AS meta_hasta,
-        (SELECT last_status FROM meta_8q_sync_cursor WHERE ad_account_id = ${CUENTA_META}) AS meta_estado
+        (SELECT min(day)::text FROM meta_8q_insight_daily) AS meta_desde,
+        (SELECT max(day)::text FROM meta_8q_insight_daily) AS meta_hasta,
+        (SELECT string_agg(ad_account_id || ':' || coalesce(last_status, 'sin'), ', ' ORDER BY ad_account_id) FROM meta_8q_sync_cursor) AS meta_estado
     `);
 
     return {
@@ -526,12 +524,15 @@ export async function loadPilarFinance(input: {
           : null,
         metaAviso: meta.aviso,
         metaCampanas: meta.campanas,
+        metaCuentas: meta.cuentas,
+        metaGastoResidual: meta.gastoResidual,
         metaLeidoEl: meta.leidoEl,
         metaZona: meta.zona,
         metaDiaAbierto: meta.diaAbierto,
         metaGastoCerrado: meta.gastoCerrado,
         metaGastoAbierto: meta.gastoAbierto,
         metaSerie: meta.serie,
+        metaSerieResidual: meta.serieResidual,
         pilarDesde: text(cobertura?.pilar_desde),
         pilarHasta: text(cobertura?.pilar_hasta),
         registroDesde: text(cobertura?.registro_desde),
@@ -553,29 +554,55 @@ async function leerMetaNeon(
   from: string,
   to: string
 ) {
-  const vacio = elegirCorteMeta({}, from, to);
+  const separacionVacia = separarCuentasMeta([], from, to);
+  const vacio = {
+    gasto: separacionVacia.gastoCompatible,
+    compras: separacionVacia.compras,
+    valorCompras: separacionVacia.valorCompras,
+    impresiones: separacionVacia.impresiones,
+    clics: separacionVacia.clics,
+    cpa: separacionVacia.cpa,
+    roas: separacionVacia.roas,
+    aviso: separacionVacia.aviso,
+    campanas: [] as CampanaMetaLocal[],
+    cuentas: separacionVacia.cuentas,
+    gastoResidual: separacionVacia.gastoResidual,
+    leidoEl: null as string | null,
+    zona: ZONA_COMERCIAL,
+    diaAbierto: separacionVacia.diaAbierto,
+    gastoCerrado: separacionVacia.gastoCerrado,
+    gastoAbierto: separacionVacia.gastoAbierto,
+    serie: separacionVacia.serie,
+    serieResidual: separacionVacia.serieResidual,
+  };
   try {
     const dias = await prisma.$queryRaw<{
+      cuenta: string;
       dia: string;
       gasto: string;
       impresiones: string | null;
       clics: string | null;
       compras: string | null;
       valor: string | null;
+      moneda: string | null;
+      zona: string;
     }[]>(Prisma.sql`
-      SELECT day::text AS dia,
+      SELECT ad_account_id AS cuenta,
+             day::text AS dia,
              spend::text AS gasto,
              impressions::text AS impresiones,
              clicks::text AS clics,
              purchases::text AS compras,
-             purchase_value::text AS valor
+             purchase_value::text AS valor,
+             currency AS moneda,
+             timezone AS zona
       FROM meta_8q_insight_daily
-      WHERE ad_account_id = ${CUENTA_META}
-        AND day >= ${from}::date
+      WHERE day >= ${from}::date
         AND day <= ${to}::date
-      ORDER BY day
+      ORDER BY ad_account_id, day
     `);
     const campanas = await prisma.$queryRaw<{
+      cuenta: string;
       dia: string;
       id: string;
       nombre: string | null;
@@ -584,51 +611,91 @@ async function leerMetaNeon(
       clics: string | null;
       compras: string | null;
       valor: string | null;
+      moneda: string | null;
+      zona: string;
     }[]>(Prisma.sql`
-      SELECT day::text AS dia,
+      SELECT ad_account_id AS cuenta,
+             day::text AS dia,
              campaign_id AS id,
              campaign_name AS nombre,
              spend::text AS gasto,
              impressions::text AS impresiones,
              clicks::text AS clics,
              purchases::text AS compras,
-             purchase_value::text AS valor
+             purchase_value::text AS valor,
+             currency AS moneda,
+             timezone AS zona
       FROM meta_8q_campaign_daily
-      WHERE ad_account_id = ${CUENTA_META}
-        AND day >= ${from}::date
+      WHERE day >= ${from}::date
         AND day <= ${to}::date
     `);
-    const cursor = await prisma.$queryRaw<{ leido: Date | null }[]>(Prisma.sql`
-      SELECT updated_at AS leido
+    const cursores = await prisma.$queryRaw<{ cuenta: string; leido: Date | null }[]>(Prisma.sql`
+      SELECT ad_account_id AS cuenta, updated_at AS leido
       FROM meta_8q_sync_cursor
-      WHERE ad_account_id = ${CUENTA_META}
+      WHERE ad_account_id IN (${CUENTA_8Q_ARGENTINA}, ${CUENTA_8Q})
     `);
-    const diario: FilaMetaLocal[] = dias.map((fila) => ({
-      dia: fila.dia.slice(0, 10),
-      gasto: money(fila.gasto),
-      compras: qty(fila.compras),
-      valorCompras: money(fila.valor),
-      impresiones: qty(fila.impresiones),
-      clics: qty(fila.clics),
-    }));
-    const detalle: FilaMetaLocal[] = campanas.map((fila) => ({
-      dia: fila.dia.slice(0, 10),
-      campanaId: fila.id,
-      campanaNombre: fila.nombre,
-      gasto: money(fila.gasto),
-      compras: qty(fila.compras),
-      valorCompras: money(fila.valor),
-      impresiones: qty(fila.impresiones),
-      clics: qty(fila.clics),
-    }));
-    const leido = cursor[0]?.leido;
-    return elegirCorteMeta({
-      diario,
-      campanas: detalle,
-      hoyCuenta: diaCalendario(new Date(), "America/Los_Angeles"),
-      leidoEl: leido ? new Date(leido).toISOString() : undefined,
-      zona: "America/Los_Angeles",
-    }, from, to);
+    const hoyPorZona = new Map<string, string>();
+    const hoyDe = (zona: string) => {
+      const conocida = hoyPorZona.get(zona);
+      if (conocida) return conocida;
+      const dia = diaCalendario(new Date(), zona);
+      hoyPorZona.set(zona, dia);
+      return dia;
+    };
+    const separacion = separarCuentasMeta(dias.map((fila) => {
+      const dia = fila.dia.slice(0, 10);
+      const zona = fila.zona || "";
+      return {
+        cuenta: fila.cuenta,
+        nombre: NOMBRE_CUENTA[fila.cuenta] ?? fila.cuenta,
+        zona,
+        moneda: fila.moneda || "",
+        dia,
+        gasto: money(fila.gasto),
+        compras: qty(fila.compras),
+        valorCompras: money(fila.valor),
+        impresiones: qty(fila.impresiones),
+        clics: qty(fila.clics),
+        abierto: dia === hoyDe(zona),
+      };
+    }), from, to);
+    const compatibles = new Set(separacion.cuentas.filter((cuenta) => cuenta.compatible).map((cuenta) => `${cuenta.id}|${cuenta.zona}|${cuenta.moneda}`));
+    const detalle: FilaMetaLocal[] = campanas.map((fila) => {
+      const nombreCuenta = NOMBRE_CUENTA[fila.cuenta] ?? fila.cuenta;
+      const compatible = compatibles.has(`${fila.cuenta}|${fila.zona}|${fila.moneda ?? ""}`);
+      return {
+        dia: fila.dia.slice(0, 10),
+        campanaId: `${fila.cuenta}:${fila.id}`,
+        campanaNombre: `${nombreCuenta} · ${fila.nombre ?? fila.id}${compatible ? "" : " · otra zona"}`,
+        gasto: money(fila.gasto),
+        compras: qty(fila.compras),
+        valorCompras: money(fila.valor),
+        impresiones: qty(fila.impresiones),
+        clics: qty(fila.clics),
+      };
+    });
+    const marcas = cursores.flatMap((fila) => (fila.leido ? [new Date(fila.leido).getTime()] : []));
+    const leidoEl = marcas.length === 2 ? new Date(Math.min(...marcas)).toISOString() : null;
+    return {
+      gasto: separacion.gastoCompatible,
+      compras: separacion.compras,
+      valorCompras: separacion.valorCompras,
+      impresiones: separacion.impresiones,
+      clics: separacion.clics,
+      cpa: separacion.cpa,
+      roas: separacion.roas,
+      aviso: separacion.aviso,
+      campanas: campanasDelPeriodo(detalle, from, to),
+      cuentas: separacion.cuentas,
+      gastoResidual: separacion.gastoResidual,
+      leidoEl,
+      zona: ZONA_COMERCIAL,
+      diaAbierto: separacion.diaAbierto,
+      gastoCerrado: separacion.gastoCerrado,
+      gastoAbierto: separacion.gastoAbierto,
+      serie: separacion.serie,
+      serieResidual: separacion.serieResidual,
+    };
   } catch {
     return vacio;
   }

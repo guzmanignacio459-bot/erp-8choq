@@ -22,6 +22,8 @@ export type PagoLeido = {
   fee: number;
   platform: number;
   totalCost: number;
+  paymentType?: string | null;
+  installments?: number | null;
 };
 
 export type VentaEntrada = {
@@ -67,6 +69,8 @@ export type VentaRegistro = {
   inventarioTiendanube: "descontado";
   inventarioPilar: "pendiente";
   motivo: string | null;
+  tipoInstrumento: string | null;
+  cuotas: number | null;
   prendas: PrendaRegistro[];
 };
 
@@ -80,6 +84,45 @@ function ownerDeSku(sku: string): "8Q" | "SCNL" {
 
 function skuMaestroDe(sku: string): EstadoSkuMaestro {
   return sku.trim().toUpperCase() === SKU_AUSENTE_CONOCIDO ? "ausente" : "sin_verificar";
+}
+
+export type CriterioMedio =
+  | { tipo: "todos" }
+  | { tipo: "ninguno" }
+  | { tipo: "transferencia" }
+  | { tipo: "credito"; cuotas: number }
+  | { tipo: "debito" }
+  | { tipo: "billetera" };
+
+export function criterioMedio(medio: string): CriterioMedio {
+  const texto = medio.trim();
+  if (!texto) return { tipo: "todos" };
+  const credito = texto.match(/^MP\s*-\s*CR[ÉE]DITO\s+(\d+)\s+CUOTAS?$/i);
+  if (credito) {
+    const cuotas = Number(credito[1]);
+    if (!Number.isInteger(cuotas) || cuotas < 1) return { tipo: "ninguno" };
+    return { tipo: "credito", cuotas };
+  }
+  if (/^MP\s*-\s*D[ÉE]BITO$/i.test(texto)) return { tipo: "debito" };
+  if (/^MP\s*-\s*BILLETERA(?:\s+VIRTUAL)?$/i.test(texto)) return { tipo: "billetera" };
+  if (medioDeTexto(texto) === "transferencia") return { tipo: "transferencia" };
+  return { tipo: "ninguno" };
+}
+
+export function instrumentoDe(medio: MedioPago, pagos: PagoLeido[] | undefined): { tipo: string | null; cuotas: number | null } {
+  if (medio === "transferencia") return { tipo: "transferencia", cuotas: null };
+  if (medio !== "mercado_pago") return { tipo: null, cuotas: null };
+  const aprobados = (pagos ?? []).filter((pago) => pago.status === "approved");
+  if (!aprobados.length) return { tipo: null, cuotas: null };
+  const tipos = [...new Set(aprobados.map((pago) => (pago.paymentType ?? "").trim()).filter(Boolean))];
+  if (tipos.length !== 1) return { tipo: null, cuotas: null };
+  const tipo = tipos[0] ?? null;
+  if (tipo !== "credit_card" && tipo !== "debit_card") return { tipo, cuotas: null };
+  const cuotas = aprobados.map((pago) => pago.installments);
+  if (cuotas.some((cuota) => cuota == null || !Number.isInteger(cuota) || cuota < 1)) return { tipo, cuotas: null };
+  const distintas = [...new Set(cuotas)];
+  if (distintas.length !== 1) return { tipo, cuotas: null };
+  return { tipo, cuotas: distintas[0] ?? null };
 }
 
 export function medioDeTexto(texto: string): MedioPago {
@@ -119,6 +162,7 @@ export function armarRegistro(entrada: VentaEntrada): VentaRegistro {
   const netoComercial = pesos(prendasBase.reduce((acc, linea) => acc + toCents(linea.netoComercial), 0));
   const cierra = Math.abs(toCents(netoComercial + entrada.envioCliente) - toCents(entrada.totalCobrado)) <= 1;
   const conciliacion = conciliar(entrada, prendasBase, cierra);
+  const instrumento = instrumentoDe(entrada.medio, entrada.pagos);
   return {
     tnOrderId,
     fechaVenta: entrada.fechaVenta,
@@ -135,6 +179,8 @@ export function armarRegistro(entrada: VentaEntrada): VentaRegistro {
     inventarioTiendanube: "descontado",
     inventarioPilar: "pendiente",
     motivo: conciliacion.motivo,
+    tipoInstrumento: instrumento.tipo,
+    cuotas: instrumento.cuotas,
     prendas: prendasBase.map((linea, index) => ({
       ...linea,
       comisionAsignada: conciliacion.comisiones[index] ?? null,

@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { zonaComercialArgentina } from "./meta-8q-cron";
+
 export type FilaMetaLocal = {
   dia: string;
   gasto: number;
@@ -119,6 +121,127 @@ export function elegirCorteMeta(
     zona,
     serie: diario.map((fila) => ({ dia: fila.dia, gasto: fila.gasto, abierto: fila.dia === diaAbierto })),
   };
+}
+
+export type FilaCuentaMeta = {
+  cuenta: string;
+  nombre: string;
+  zona: string;
+  moneda: string;
+  dia: string;
+  gasto: number;
+  compras: number;
+  valorCompras: number;
+  impresiones: number;
+  clics: number;
+  abierto: boolean;
+};
+
+export type CuentaMetaPeriodo = {
+  id: string;
+  nombre: string;
+  zona: string;
+  moneda: string;
+  gasto: number;
+  compatible: boolean;
+  diaAbierto: string | null;
+  gastoAbierto: number | null;
+};
+
+export type SeparacionMeta = {
+  cuentas: CuentaMetaPeriodo[];
+  gastoCompatible: number | null;
+  gastoResidual: number | null;
+  compras: number | null;
+  valorCompras: number | null;
+  impresiones: number | null;
+  clics: number | null;
+  cpa: number | null;
+  roas: number | null;
+  serie: DiaMetaLocal[];
+  serieResidual: DiaMetaLocal[];
+  diaAbierto: string | null;
+  gastoCerrado: number | null;
+  gastoAbierto: number | null;
+  aviso: string;
+};
+
+/** Suma solo días de cuentas en pesos con zona de Argentina. Otra zona o otra moneda queda aparte. */
+export function separarCuentasMeta(filas: FilaCuentaMeta[], from: string, to: string): SeparacionMeta {
+  const enRango = filas.filter((fila) => fila.dia >= from && fila.dia <= to);
+  const grupos = new Map<string, CuentaMetaPeriodo & { filas: FilaCuentaMeta[] }>();
+  for (const fila of enRango) {
+    const clave = `${fila.cuenta}|${fila.zona}|${fila.moneda}`;
+    const previa = grupos.get(clave);
+    if (!previa) {
+      grupos.set(clave, {
+        id: fila.cuenta,
+        nombre: fila.nombre,
+        zona: fila.zona,
+        moneda: fila.moneda,
+        gasto: fila.gasto,
+        compatible: fila.moneda === "ARS" && zonaComercialArgentina(fila.zona),
+        diaAbierto: fila.abierto ? fila.dia : null,
+        gastoAbierto: fila.abierto ? fila.gasto : null,
+        filas: [fila],
+      });
+      continue;
+    }
+    previa.gasto = round2(previa.gasto + fila.gasto);
+    previa.filas.push(fila);
+    if (fila.abierto) {
+      previa.diaAbierto = fila.dia;
+      previa.gastoAbierto = round2((previa.gastoAbierto ?? 0) + fila.gasto);
+    }
+  }
+  const cuentas = [...grupos.values()]
+    .map(({ filas: _filas, ...cuenta }) => cuenta)
+    .sort((a, b) => Number(b.compatible) - Number(a.compatible) || b.gasto - a.gasto);
+  const compatibles = enRango.filter((fila) => fila.moneda === "ARS" && zonaComercialArgentina(fila.zona));
+  const residuales = enRango.filter((fila) => !(fila.moneda === "ARS" && zonaComercialArgentina(fila.zona)));
+  const suma = (grupo: FilaCuentaMeta[]) => (grupo.length ? round2(grupo.reduce((total, fila) => total + fila.gasto, 0)) : null);
+  const compras = compatibles.length ? compatibles.reduce((total, fila) => total + fila.compras, 0) : null;
+  const valor = compatibles.length ? round2(compatibles.reduce((total, fila) => total + fila.valorCompras, 0)) : null;
+  const gastoCompatible = suma(compatibles);
+  const abiertos = compatibles.filter((fila) => fila.abierto);
+  const cerrados = compatibles.filter((fila) => !fila.abierto);
+  const porDia = (grupo: FilaCuentaMeta[]) => {
+    const dias = new Map<string, DiaMetaLocal>();
+    for (const fila of grupo) {
+      const previa = dias.get(fila.dia);
+      if (!previa) {
+        dias.set(fila.dia, { dia: fila.dia, gasto: fila.gasto, abierto: fila.abierto });
+        continue;
+      }
+      previa.gasto = round2(previa.gasto + fila.gasto);
+      previa.abierto = previa.abierto || fila.abierto;
+    }
+    return [...dias.values()].sort((a, b) => a.dia.localeCompare(b.dia));
+  };
+  const diaAbierto = abiertos.length ? abiertos.map((fila) => fila.dia).sort().at(-1) ?? null : null;
+  return {
+    cuentas,
+    gastoCompatible,
+    gastoResidual: suma(residuales),
+    compras,
+    valorCompras: valor,
+    impresiones: compatibles.length ? compatibles.reduce((total, fila) => total + fila.impresiones, 0) : null,
+    clics: compatibles.length ? compatibles.reduce((total, fila) => total + fila.clics, 0) : null,
+    cpa: gastoCompatible != null && compras ? round2(gastoCompatible / compras) : null,
+    roas: gastoCompatible != null && gastoCompatible > 0 && valor != null ? round2(valor / gastoCompatible) : null,
+    serie: porDia(compatibles),
+    serieResidual: porDia(residuales),
+    diaAbierto,
+    gastoCerrado: suma(cerrados),
+    gastoAbierto: suma(abiertos),
+    aviso: residuales.length
+      ? "El total usa solo cuentas en pesos con día de Argentina. El gasto de otra zona queda aparte y no se suma."
+      : "Suma de los días comerciales de Argentina. Una fila de campaña no entra en este total.",
+  };
+}
+
+export function campanasDelPeriodo(filas: FilaMetaLocal[], from: string, to: string): CampanaMetaLocal[] {
+  return agruparCampanas(filas, from, to);
 }
 
 export function leerMetaLocal(from: string, to: string): CorteMetaLocal {

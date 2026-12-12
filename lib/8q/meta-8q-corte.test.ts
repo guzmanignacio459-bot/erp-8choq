@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { elegirCorteMeta, type FilaMetaLocal } from "./meta-8q-corte";
+import { elegirCorteMeta, separarCuentasMeta, type FilaMetaLocal } from "./meta-8q-corte";
 
 const diario: FilaMetaLocal[] = [
   { dia: "2026-10-01", gasto: 80, compras: 1, valorCompras: 200, impresiones: 8, clics: 2 },
@@ -41,5 +41,26 @@ describe("corte local de Meta", () => {
 
   it("no inventa cero cuando no hay días", () => {
     expect(elegirCorteMeta({ diario }, "2026-12-01", "2026-12-31").gasto).toBeNull();
+  });
+
+  it("no suma un día de Los Ángeles al día argentino", () => {
+    const corte = separarCuentasMeta([
+      { cuenta: "act_2254452668808695", nombre: "8Q | Argentina | 2027", zona: "America/Argentina/Buenos_Aires", moneda: "ARS", dia: "2026-12-12", gasto: 100, compras: 1, valorCompras: 500, impresiones: 10, clics: 2, abierto: true },
+      { cuenta: "act_10202653580793000", nombre: "8Q INDUMENTARIA", zona: "America/Los_Angeles", moneda: "ARS", dia: "2026-12-12", gasto: 40, compras: 0, valorCompras: 0, impresiones: 1, clics: 0, abierto: true },
+    ], "2026-12-12", "2026-12-12");
+    expect(corte.gastoCompatible).toBe(100);
+    expect(corte.gastoResidual).toBe(40);
+    expect(corte.cuentas).toHaveLength(2);
+    expect(corte.cuentas[0]?.compatible).toBe(true);
+    expect(corte.cuentas[1]?.compatible).toBe(false);
+    expect(corte.serie.map((dia) => dia.gasto)).toEqual([100]);
+  });
+
+  it("no suma otra moneda aunque la zona sea Argentina", () => {
+    const corte = separarCuentasMeta([
+      { cuenta: "act_eur", nombre: "Otra", zona: "America/Argentina/Buenos_Aires", moneda: "EUR", dia: "2026-12-12", gasto: 10, compras: 0, valorCompras: 0, impresiones: 0, clics: 0, abierto: false },
+    ], "2026-12-12", "2026-12-12");
+    expect(corte.gastoCompatible).toBeNull();
+    expect(corte.gastoResidual).toBe(10);
   });
 });
