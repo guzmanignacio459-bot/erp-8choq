@@ -312,15 +312,60 @@ export async function validarMeta8q(env: Meta8qEnv, fetchImpl: FetchLike = fetch
   return { estado: "leida", fila };
 }
 
+/** La recuperación automática no reescribe una historia larga. Sin cursor, solo entra una cuenta reciente. */
+export function cabeEnRecuperacion(desde: string, hasta: string, tope = 45): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || !/^\d{4}-\d{2}-\d{2}$/.test(hasta) || desde > hasta) return false;
+  let dias = 1;
+  let cursor = desde;
+  while (cursor < hasta) {
+    cursor = sumarDias(cursor, 1);
+    dias += 1;
+    if (dias > tope) return false;
+  }
+  return true;
+}
+
+export async function fichaCuentaMeta8q(
+  env: Meta8qEnv,
+  cuenta: string,
+  fetchImpl: FetchLike = fetch
+): Promise<
+  | { ok: true; id: string; nombre: string; moneda: string; zona: string; creada: string }
+  | { ok: false; motivo: string }
+> {
+  const id = normalizarCuenta(cuenta);
+  const credencial = tokenDeLectura(env);
+  if (!id || !credencial.ok) return { ok: false, motivo: "sin_conectar" };
+  const permisos = await permisosOtorgados(fetchImpl, credencial.token);
+  if (!permisos.ok) return { ok: false, motivo: permisos.motivo };
+  try {
+    const body = await graphGet(fetchImpl, credencial.token, `/${id}`, {
+      fields: "id,name,currency,timezone_name,created_time",
+    });
+    const nombre = texto(body.name);
+    const moneda = texto(body.currency);
+    const zona = texto(body.timezone_name);
+    const creada = texto(body.created_time);
+    if (!nombre || !moneda || !zona || !creada) return { ok: false, motivo: "incompleto" };
+    return { ok: true, id, nombre, moneda, zona, creada };
+  } catch (error) {
+    return { ok: false, motivo: error instanceof Error ? error.message : "meta" };
+  }
+}
+
 export async function leerRangoMeta8q(input: {
   env: Meta8qEnv;
   since: string;
   until: string;
   nivel: "account" | "campaign";
   resumen?: boolean;
+  cuenta?: string;
   fetchImpl?: FetchLike;
 }): Promise<{ ok: true; filas: FilaMeta8q[] } | { ok: false; estado: "sin_conectar" | "rechazada"; motivo: string }> {
-  const credenciales = credencialesMeta8q(input.env);
+  const credenciales = credencialesMeta8q({
+    ...input.env,
+    ...(input.cuenta ? { META_8Q_AD_ACCOUNT_ID: input.cuenta } : {}),
+  });
   if (!credenciales.ok) return { ok: false, estado: "sin_conectar", motivo: credenciales.faltan.join(",") };
   const fetchImpl = input.fetchImpl ?? fetch;
   const permisos = await graphGet(fetchImpl, credenciales.token, "/me/permissions", {});

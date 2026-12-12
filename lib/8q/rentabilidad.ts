@@ -42,6 +42,7 @@ export type PanelRentabilidad = {
     unidadesSinCosto: number;
   };
   resultadoDirecto: number | null;
+  resultadoConocido: number | null;
   margenBruto: null;
 };
 
@@ -122,6 +123,7 @@ export function armarPanel(input: {
     resultadoDirecto: unidades > 0 && conCosto === unidades && cmv != null && netoFinal != null && restaMeta
       ? round2(netoFinal - cmv)
       : null,
+    resultadoConocido: netoFinal == null ? null : round2(netoFinal - (conCosto > 0 && cmv != null ? cmv : 0)),
     margenBruto: null,
   };
 }

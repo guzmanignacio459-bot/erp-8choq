@@ -4,10 +4,25 @@ import { maskDatabaseUrl } from "@/lib/db/assert-staging";
 import { getPrisma } from "@/lib/db/prisma";
 import { secretoConfigurado } from "./acceso";
 import { cents } from "./pilar-finance";
-import { medioDeTexto } from "./registro-financiero";
+import { criterioMedio } from "./registro-financiero";
 
 const STAGING_HOST = "ep-spring-frog-acago22x-pooler.sa-east-1.aws.neon.tech";
 const STAGING_DATABASE = "neondb";
+
+export type SincronizacionVentas = {
+  modo: "apagado" | "automatico";
+  lectura: "ok" | "sin_lectura";
+  ultima: string | null;
+  error: string | null;
+  nuevas: number | null;
+  reintentos: number | null;
+  errores: number | null;
+  ajustes: number | null;
+  abiertas: number | null;
+  vinculadas: number | null;
+  coberturaDesde: string | null;
+  coberturaHasta: string | null;
+};
 
 export type RegistroFinancieroVista = {
   disponible: boolean;
@@ -18,6 +33,22 @@ export type RegistroFinancieroVista = {
   unidadesInventarioPendiente: number;
   skuAusentes: number;
   actualizadoEn: string | null;
+  sincronizacion: SincronizacionVentas;
+};
+
+const SYNC_APAGADA: SincronizacionVentas = {
+  modo: "apagado",
+  lectura: "sin_lectura",
+  ultima: null,
+  error: null,
+  nuevas: null,
+  reintentos: null,
+  errores: null,
+  ajustes: null,
+  abiertas: null,
+  vinculadas: null,
+  coberturaDesde: null,
+  coberturaHasta: null,
 };
 
 const VACIO: RegistroFinancieroVista = {
@@ -29,6 +60,7 @@ const VACIO: RegistroFinancieroVista = {
   unidadesInventarioPendiente: 0,
   skuAusentes: 0,
   actualizadoEn: null,
+  sincronizacion: SYNC_APAGADA,
 };
 
 function autorizado(acceso: boolean): boolean {
@@ -96,7 +128,7 @@ export async function loadRegistroFinanciero(input: {
       ${dueno}
     `);
     const row = rows[0];
-    if (!row) return { ...VACIO, disponible: true };
+    if (!row) return { ...VACIO, disponible: true, sincronizacion: await leerSincronizacion(prisma) };
     return {
       disponible: true,
       conciliadas: Number(row.conciliadas ?? 0),
@@ -106,9 +138,49 @@ export async function loadRegistroFinanciero(input: {
       unidadesInventarioPendiente: Number(row.unidades ?? 0),
       skuAusentes: Number(row.ausentes ?? 0),
       actualizadoEn: row.actualizado ? String(row.actualizado) : null,
+      sincronizacion: await leerSincronizacion(prisma),
     };
   } catch {
     return VACIO;
+  }
+}
+
+async function leerSincronizacion(prisma: ReturnType<typeof getPrisma>): Promise<SincronizacionVentas> {
+  const modo = process.env.VENTAS_8Q_SYNC_MODE === "automatico" ? "automatico" : "apagado";
+  try {
+    const rows = await prisma.$queryRaw<Record<string, string | number | null>[]>(Prisma.sql`
+      SELECT
+        c.last_run_at::text AS ultima,
+        c.last_error AS error,
+        c.nuevas::int AS nuevas,
+        (SELECT count(*)::int FROM ventas_8q_pendiente) AS reintentos,
+        (SELECT count(*)::int FROM ventas_8q_corrida WHERE estado = 'error') AS errores,
+        (SELECT count(*)::int FROM ventas_8q_ajuste) AS ajustes,
+        (SELECT count(*)::int FROM pilar_venta_financiera WHERE estado_vinculo = 'abierto') AS abiertas,
+        (SELECT count(*)::int FROM pilar_venta_financiera WHERE estado_vinculo = 'vinculado') AS vinculadas,
+        (SELECT min(fecha_venta)::text FROM pilar_venta_financiera) AS desde,
+        (SELECT max(fecha_venta)::text FROM pilar_venta_financiera) AS hasta
+      FROM (SELECT 1) AS presente
+      LEFT JOIN ventas_8q_sync_cursor c ON c.id = '8q'
+    `);
+    const row = rows[0] ?? {};
+    const ultima = row.ultima ? String(row.ultima) : null;
+    return {
+      modo,
+      lectura: "ok",
+      ultima,
+      error: row.error ? String(row.error) : null,
+      nuevas: ultima && row.nuevas != null ? Number(row.nuevas) : null,
+      reintentos: Number(row.reintentos ?? 0),
+      errores: Number(row.errores ?? 0),
+      ajustes: Number(row.ajustes ?? 0),
+      abiertas: Number(row.abiertas ?? 0),
+      vinculadas: Number(row.vinculadas ?? 0),
+      coberturaDesde: row.desde ? String(row.desde) : null,
+      coberturaHasta: row.hasta ? String(row.hasta) : null,
+    };
+  } catch {
+    return { ...SYNC_APAGADA, modo };
   }
 }
 
@@ -166,14 +238,22 @@ function periodoDe(alias: string, from?: string, to?: string): Prisma.Sql {
 }
 
 function filtroMedio(medio: string, column: "medio_pago" | "v.medio_pago"): Prisma.Sql {
-  const texto = medio.trim();
-  if (!texto) return Prisma.empty;
-  if (/^mp\s*-/i.test(texto)) return Prisma.sql`AND false`;
-  const clase = medioDeTexto(texto);
-  if (clase === "otro") return Prisma.sql`AND false`;
-  return column === "v.medio_pago"
-    ? Prisma.sql`AND v.medio_pago = ${clase}`
-    : Prisma.sql`AND medio_pago = ${clase}`;
+  const criterio = criterioMedio(medio);
+  const venta = column === "v.medio_pago";
+  if (criterio.tipo === "todos") return Prisma.empty;
+  if (criterio.tipo === "ninguno") return Prisma.sql`AND false`;
+  if (criterio.tipo === "transferencia") {
+    return venta ? Prisma.sql`AND v.medio_pago = 'transferencia'` : Prisma.sql`AND medio_pago = 'transferencia'`;
+  }
+  if (criterio.tipo === "debito") {
+    return venta ? Prisma.sql`AND v.tipo_instrumento = 'debit_card'` : Prisma.sql`AND tipo_instrumento = 'debit_card'`;
+  }
+  if (criterio.tipo === "billetera") {
+    return venta ? Prisma.sql`AND v.tipo_instrumento = 'account_money'` : Prisma.sql`AND tipo_instrumento = 'account_money'`;
+  }
+  return venta
+    ? Prisma.sql`AND v.tipo_instrumento = 'credit_card' AND v.cuotas = ${criterio.cuotas}`
+    : Prisma.sql`AND tipo_instrumento = 'credit_card' AND cuotas = ${criterio.cuotas}`;
 }
 
 const SIN_REMITO = Prisma.sql`
@@ -225,20 +305,11 @@ export async function aporteRegistroAbierto(input: {
         ${medio}
     `),
     prisma.$queryRaw<{ con_costo: string; cmv: string | null }[]>(Prisma.sql`
-      SELECT coalesce(sum(p.cantidad) FILTER (WHERE costo.costo_unitario IS NOT NULL), 0)::text AS con_costo,
-             sum(round(costo.costo_unitario * p.cantidad, 2)) FILTER (WHERE costo.costo_unitario IS NOT NULL)::text AS cmv
+      SELECT coalesce(sum(p.cantidad) FILTER (WHERE s.costo_total IS NOT NULL), 0)::text AS con_costo,
+             sum(s.costo_total)::text AS cmv
       FROM pilar_venta_financiera_prenda p
       JOIN pilar_venta_financiera v ON v.tn_order_id = p.tn_order_id
-      LEFT JOIN LATERAL (
-        SELECT c.costo_unitario
-        FROM pilar_costo_vigencia c
-        WHERE c.owner = p.owner
-          AND c.sku = p.sku
-          AND c.vigente_desde <= v.fecha_venta
-          AND c.costo_unitario IS NOT NULL
-        ORDER BY c.vigente_desde DESC
-        LIMIT 1
-      ) costo ON true
+      LEFT JOIN pilar_prenda_costo s ON s.prenda_id = 'F:' || p.id::text
       WHERE ${SIN_REMITO}
         ${periodo}
         ${medio}
